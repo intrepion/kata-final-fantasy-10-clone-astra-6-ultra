@@ -11,7 +11,8 @@
     "test:watch": "vitest src",
     "test:e2e": "playwright test",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "coverage:report": "vitest run --config .github/coverage/vitest.config.mjs --coverage.enabled=true --coverage.provider=istanbul --coverage.include='src/**/*.{ts,tsx}' --coverage.exclude='src/**/*.test.ts' --coverage.exclude=src/vite-env.d.ts --coverage.reporter=text --coverage.reporter=text-summary"
   },
   "dependencies": {
     "@fontsource/cormorant-garamond": "^5.3.0",
@@ -27,6 +28,8 @@
     "@types/react-dom": "^19.3.0",
     "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^6.1.1",
+    "@vitest/coverage-istanbul": "5.1.0",
+    "jsdom": "29.1.1",
     "prettier": "^3.9.9",
     "typescript": "^7.0.2",
     "vite": "^8.3.1",

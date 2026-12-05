@@ -26,3 +26,7 @@ jobs:
           name: browser-test-results
           path: test-results/
           retention-days: 7
+      - name: Report authored line and branch coverage (non-blocking)
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: npm run coverage:report
