@@ -1,7 +1,7 @@
 import { JSDOM } from 'jsdom';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
-import { createGame } from '../../src/game';
+import { advanceEncounter, createGame, performAction } from '../../src/game';
 
 const edge = vi.hoisted(() => ({ draw: vi.fn(), size: vi.fn(), dispose: vi.fn(), audio: vi.fn() }));
 vi.mock('react-dom/client', async (original) => {
@@ -308,6 +308,8 @@ test('the scene projects anchors, resolves picks, resizes and disposes both moti
   scene.onTarget = chosen;
   h.pointer('canvas', 'pointerdown');
   expect(chosen).not.toHaveBeenCalled();
+  h.pointer('canvas', 'pointermove');
+  expect(h.$('canvas').style.cursor).toBe('default');
   edge.pick = true;
   h.pointer('canvas', 'pointermove');
   h.pointer('canvas', 'pointerdown');
@@ -375,4 +377,121 @@ test('victory advances another encounter', async () => {
   expect(h.document.body.textContent).toMatch(/victory/i);
   await h.button(/continue|journey onward|set sail/i);
   expect(h.saved().encounterIndex).toBe(1);
+});
+
+test('Lyra targets injured allies and summons once before leaving the encounter', async () => {
+  const fixture = performAction(createGame(), { type: 'guard' });
+  fixture.party[0].hp = 260;
+  fixture.party[1].overdrive = 100;
+  const h = await surface({ fixture, reduced: true });
+  await h.button(/^Skills/);
+  await h.button(/^Mending Light/, h.$('.command-sheet'));
+  expect(h.find(/^Lyra/, h.$('.command-sheet')).disabled).toBe(true);
+  await h.button(/^Kael/, h.$('.command-sheet'));
+  await h.wait(1100);
+  expect(h.saved().party[0].hp).toBeGreaterThan(260);
+  expect(h.saved().party[1].mp).toBeLessThan(fixture.party[1].mp);
+
+  for (let turn = 0; h.saved().activeHeroId !== 'lyra' && turn < 6; turn++) {
+    await h.button(/^Guard/);
+    await h.wait(1100);
+  }
+  expect(h.saved().activeHeroId).toBe('lyra');
+  await h.button(/^Summon/);
+  await h.wait(1500);
+  expect(h.saved().summonUsed).toBe(true);
+  expect(h.find(/^Summon/).disabled).toBe(true);
+  expect(h.saved().log.join(' ')).toMatch(/calls Auralis/);
+});
+
+test('defeat retries without losing earned progress', async () => {
+  const fixture = createGame();
+  fixture.phase = 'defeat';
+  fixture.activeHeroId = null;
+  fixture.gil = 812;
+  fixture.ap = 6;
+  fixture.party.forEach((hero) => (hero.hp = 0));
+  const h = await surface({ fixture });
+  expect(h.$('h2').textContent).toMatch(/Even the tide retreats/);
+  await h.button('Retry this encounter');
+  expect(h.saved()).toMatchObject({ phase: 'battle', encounterIndex: 0, gil: 812, ap: 6 });
+  expect(h.saved().party.every((hero) => hero.hp === hero.maxHp)).toBe(true);
+});
+
+test('the final encounter offers progression, ending, and a fresh journey', async () => {
+  const clear = (battle) => {
+    battle.enemies.forEach((foe) => (foe.hp = 1));
+    return performAction(battle, { type: 'skill', skillId: 'crescent' });
+  };
+  const fixture = clear(advanceEncounter(clear(advanceEncounter(clear(createGame())))));
+  const h = await surface({ fixture });
+  await h.button('Spend ability points');
+  expect(h.$('[role="dialog"]').textContent).toMatch(/constellation/i);
+  await h.button('Close dialog');
+  await h.button('Finish the pilgrimage');
+  expect(h.saved().phase).toBe('ending');
+  expect(h.$('h2').textContent).toMatch(/The sea remembers/);
+  await h.button('Journey map');
+  expect(h.$('[role="dialog"]').textContent).toMatch(/Temple of the Tides/i);
+  await h.key('Escape');
+  await h.button('Begin a new journey');
+  expect(h.saved()).toMatchObject({ phase: 'battle', encounterIndex: 0, turn: 0 });
+});
+
+test('navigation shortcuts keep keyboard focus and invalid saved runs fall back cleanly', async () => {
+  const h = await surface({ fixture: { version: 2 } });
+  expect(h.saved()).toMatchObject({ phase: 'battle', turn: 0 });
+  await h.click('.chapter-menu');
+  expect(h.$('[role="dialog"]')).not.toBeNull();
+  await h.key('Escape');
+  await h.button('View full battle log');
+  const journal = h.$('[role="dialog"]');
+  expect(journal.querySelector('[role="log"]')).not.toBeNull();
+  await h.button('Our story', journal);
+  expect(journal.textContent).toMatch(/the tide has stopped singing/i);
+  await h.key('Escape');
+  await h.click('.page-footer > button:first-of-type');
+  expect(h.$('[role="dialog"]').textContent).toMatch(/know your enemy/i);
+});
+
+test('commands toggle, focused dialogs wrap, and Overdrive finishes a battle', async () => {
+  const fixture = createGame();
+  fixture.party[0].overdrive = 100;
+  fixture.enemies.forEach((foe) => (foe.hp = 1));
+  const h = await surface({ fixture, reduced: true });
+
+  for (const [label, key] of [
+    [/^Skills/, '2'],
+    [/^Items/, '4'],
+  ]) {
+    await h.button(label);
+    expect(h.$('.command-sheet')).not.toBeNull();
+    await h.button(label);
+    expect(h.$('.command-sheet')).toBeNull();
+    await h.key(key);
+    expect(h.$('.command-sheet')).not.toBeNull();
+    await h.key(key);
+    expect(h.$('.command-sheet')).toBeNull();
+  }
+  await h.button(/^Skills/);
+  await h.button('Close commands', h.$('.command-sheet'));
+  expect(h.$('.command-sheet')).toBeNull();
+
+  await h.button('Show journey map');
+  const dialog = h.$('[role="dialog"]');
+  const buttons = [...dialog.querySelectorAll('button:not(:disabled), [href], [tabindex="0"]')];
+  buttons.at(-1).focus();
+  await h.key('Tab');
+  expect(h.document.activeElement).toBe(buttons[0]);
+  await act(async () =>
+    dialog.dispatchEvent(new h.window.MouseEvent('mousedown', { bubbles: true })),
+  );
+  expect(h.$('[role="dialog"]')).toBe(dialog);
+  await h.key('Escape');
+
+  await h.button(/^Overdrive/);
+  await h.wait(1300);
+  expect(h.saved().phase).toBe('victory');
+  expect(h.saved().party[0].overdrive).toBe(0);
+  expect(h.saved().log.join(' ')).toMatch(/Horizon Break/);
 });
